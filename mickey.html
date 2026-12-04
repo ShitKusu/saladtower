@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Mickey's Schoolhouse</title>
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:"Courier New",monospace;color:#fff}
+#wrap{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;overflow:hidden}
+canvas{image-rendering:pixelated;image-rendering:crisp-edges;width:min(100vw,160vh);height:min(62.5vw,100vh);background:#000}
+#jc{position:absolute;display:none}
+#hud{position:fixed;left:12px;top:8px;font-size:20px;font-weight:bold;text-shadow:2px 2px #000;pointer-events:none}
+#bar{width:140px;height:8px;border:2px solid #fff;margin-top:4px}#bar i{display:block;height:100%;background:#4f4;width:100%}
+#msg{position:fixed;left:0;right:0;bottom:12%;text-align:center;font-size:24px;font-weight:bold;text-shadow:2px 2px #000;pointer-events:none}
+#ctl{position:fixed;right:10px;top:8px;font-size:14px;z-index:30;text-shadow:1px 1px #000}
+#ctl button{font:inherit;cursor:pointer}
+#mm{position:fixed;left:10px;bottom:10px;width:130px;height:130px;border:2px solid #fff;background:#000;opacity:.85;z-index:5}
+#vig{position:fixed;inset:0;pointer-events:none;background:radial-gradient(transparent 40%,rgba(255,0,0,.85));opacity:0;z-index:4}
+#ov{position:fixed;inset:0;background:rgba(0,0,0,.82);display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;z-index:20;padding:20px}
+#ov h1{font-size:44px;margin:0 0 12px;color:#f33;text-shadow:3px 3px #000}
+#ov p{max-width:560px;line-height:1.5;margin:6px}
+#ov button{margin-top:16px;font:bold 22px "Courier New",monospace;padding:10px 28px;cursor:pointer;background:#f33;color:#fff;border:3px solid #fff}
+</style></head><body>
+<div id="wrap"><canvas id="c"></canvas><canvas id="jc"></canvas></div>
+<div id="hud"><div id="nb"></div><div id="bar"><i></i></div></div>
+<div id="msg"></div><canvas id="mm" width="130" height="130"></canvas><div id="vig"></div>
+<div id="ctl"><button id="mute">Sound: ON</button> Vol <input id="vol" type="range" min="0" max="1" step="0.05" value="0.6" style="width:80px;vertical-align:middle"></div>
+<div id="ov"><h1>Loading...</h1></div>
+<script>
+const W=640,H=400,K=W/1280,MW=26,MH=26,PL=0.9,$=id=>document.getElementById(id);
+const cv=$('c'),ctx=cv.getContext('2d');cv.width=W;cv.height=H;
+const frame=ctx.createImageData(W,H),buf32=new Uint32Array(frame.data.buffer),zb=new Float32Array(W);
+const jc=$('jc'),jx=jc.getContext('2d',{willReadFrequently:true});jc.width=W;jc.height=H;
+// ---------- MAP ----------
+const map=new Array(MW*MH).fill(1);
+const rect=(x,y,w,h,v=0)=>{for(let j=y;j<y+h;j++)for(let i=x;i<x+w;i++)map[j*MW+i]=v};
+rect(2,12,22,2);rect(12,2,2,22); // compact hallways, center intersection
+[[3,3,7,5],[15,3,3,4],[19,3,5,6],[3,16,7,7],[15,16,3,5],[19,16,5,7]].forEach(r=>rect(...r)); // classroom, storage 1, library, cafeteria, storage 2, Mickey's classroom
+[[6,8,1,4],[16,7,1,5],[21,9,1,3],[6,14,1,2],[16,14,1,2],[21,14,1,2]].forEach(r=>rect(...r)); // doorway corridors
+map[24*MW+12]=9;map[24*MW+13]=9; // exit door
+const solid=(x,y)=>map[(y|0)*MW+(x|0)]!==0;
+const canMove=(x,y,r=.25)=>!solid(x-r,y-r)&&!solid(x+r,y-r)&&!solid(x-r,y+r)&&!solid(x+r,y+r);
+// ---------- ASSET FALLBACKS ----------
+const mk=(w,h,f)=>{const c=document.createElement('canvas');c.width=w;c.height=h;f(c.getContext('2d'),w,h);return c};
+const mickey=(w,h,face,ear)=>mk(w,h,(g)=>{const r=Math.min(w,h)/4;g.fillStyle=ear;[.25,.75].forEach(a=>{g.beginPath();g.arc(w*a,h*.28,r,0,7);g.fill()});g.beginPath();g.arc(w/2,h*.55,r*1.8,0,7);g.fill();g.fillStyle=face;g.beginPath();g.arc(w/2,h*.62,r*1.35,0,7);g.fill();g.fillStyle='#fff';g.fillRect(w*.38,h*.5,w*.09,h*.12);g.fillRect(w*.53,h*.5,w*.09,h*.12);g.fillStyle='#000';g.fillRect(w*.42,h*.54,w*.04,h*.07);g.fillRect(w*.55,h*.54,w*.04,h*.07);g.fillRect(w*.44,h*.7,w*.12,h*.04)});
+const fbWall=g=>{g.fillStyle='#c9b98a';g.fillRect(0,0,64,64);g.fillStyle='#8c7b55';for(let y=0;y<64;y+=16){g.fillRect(0,y,64,2);for(let x=(y/16%2)*16;x<64;x+=32)g.fillRect(x,y,2,16)}};
+const fbFloor=g=>{g.fillStyle='#7a5a3a';g.fillRect(0,0,64,64);g.fillStyle='#8d6a45';g.fillRect(0,0,32,32);g.fillRect(32,32,32,32)};
+const fbCeil=g=>{g.fillStyle='#d8d8d0';g.fillRect(0,0,64,64);g.fillStyle='#aaa';g.fillRect(0,0,64,2);g.fillRect(0,0,2,64)};
+const IMAGE_URLS = {
+  'wall.webp': 'https://images-ext-1.discordapp.net/external/hIeA5Ri1KRL0iQrZ28pwyQuvvVmUW_SSjYOTxgIMGO8/%3Fcb%3D20240414124023/https/static.wikia.nocookie.net/daves-fun-algebra-class/images/4/4e/Wall_normal.png/revision/latest?format=webp',
+  'floor.webp': 'https://images-ext-1.discordapp.net/external/dYubJol5lqQrnyEPHkPXCujBLqM8BZ2PhIo4yEboxgU/%3Fcb%3D20260407212933/https/static.wikia.nocookie.net/daves-fun-algebra-class/images/3/3f/Dfacrfloor.png/revision/latest?format=webp',
+  'ceiling.webp': 'https://images-ext-1.discordapp.net/external/hiyy1mjQI2xy8z_dyiLjlWr6rKULrhUfQmVc7gjpPiE/%3Fcb%3D20240414123944/https/static.wikia.nocookie.net/daves-fun-algebra-class/images/e/e1/Ceiling_normal.png/revision/latest?format=webp',
+  'mickey.webp': 'https://images-ext-1.discordapp.net/external/EfLt939rv_CnD2o3hlVCuzhsTx-qzi-PO9cDJE-G6rY/%3Fcb%3D20231113063816/https/static.wikia.nocookie.net/disney/images/4/4a/Mickey_Mouse_Clubhouse_render_1.png/revision/latest/scale-to-width-down/1000?format=webp',
+  'angry.png': 'https://cdn.discordapp.com/attachments/1576805769981198377/1578176254954180628/ANGRYMICKEY.png?ex=6b133eac&is=6b11ed2c&hm=43ed695fdae0c049d66da5e1e8c52c992ac19c4a04163e8b832da27c040a5e59',
+  'plush.png': 'https://cdn.discordapp.com/attachments/1576805769981198377/1578177173255233598/mickeyplush1.png?ex=6b133f87&is=6b11ee07&hm=a3b4c05187c5c93899fde0359e3fc76dd4ec6cb1b83411ac00bba05c6230c7eb&',
+  'jump1.webp': 'https://images-ext-1.discordapp.net/external/B7aZolP7-b8G8DXB5MBLClEp5AsxtDzQeHm2W-3Npmc/%3Fcb%3D20210710173327/https/static.wikia.nocookie.net/disney/images/4/4b/Mickey_Mouse_1.png/revision/latest/scale-to-width-down/131?format=webp&width=112&height=128',
+  'jump2.webp': 'https://images-ext-1.discordapp.net/external/mHgnZAFwn1pDYNFKWZtU196E9DMEs8wdiJn6Ko0aZIg/%3Fcb%3D20241226061639/https/static.wikia.nocookie.net/disney/images/3/39/Mickeyjpegbutpng.png/revision/latest/scale-to-width-down/150?format=webp&width=128&height=122',
+  'jump3.webp': 'https://images-ext-1.discordapp.net/external/BhPoXS_KUMIKdLaBRPzEKfEknAcQn3hpr_L60zXK3gc/%3Fcb%3D20260523133248/https/static.wikia.nocookie.net/disney/images/2/26/Mickey_Mouse_Render_1.png/revision/latest/scale-to-width-down/84?format=webp&width=72&height=128',
+  'jump4.webp': 'https://images-ext-1.discordapp.net/external/t0Y_Rweuy-YZ8rxO-ybuMzQ4ih3TMmMYaY20wlF--xc/%3Fcb%3D20231113063816/https/static.wikia.nocookie.net/disney/images/4/4a/Mickey_Mouse_Clubhouse_render_1.png/revision/latest/scale-to-width-down/150?format=webp&width=128&height=128',
+  'jump5.webp': 'https://images-ext-1.discordapp.net/external/WzbFx40nYrObjeHtjrtLNAsj9g84PeJQPToc4Q437_Q/%3Fcb%3D20231205004958/https/static.wikia.nocookie.net/disney/images/6/67/Mickey_Mouse_Render_12.png/revision/latest/scale-to-width-down/84?format=webp&width=72&height=128',
+  'jump6.webp': 'https://images-ext-1.discordapp.net/external/WgUGWKDaORpER8xVR9AtKKG92tgn-HROd6LBqVnmL2Q/%3Fcb%3D20260523081104/https/static.wikia.nocookie.net/disney/images/6/65/Mickey_Mouse_Render_32.png/revision/latest/scale-to-width-down/102?format=webp&width=87&height=128',
+  'jump7.webp': 'https://images-ext-1.discordapp.net/external/6hi76VP9g41CHAi_VHBNCfFllRHN6Z5RPzculLILtZM/%3Fcb%3D20231222045152/https/static.wikia.nocookie.net/disney/images/f/f1/Mickey_Mouse_Render_22.png/revision/latest/scale-to-width-down/121?format=webp&width=103&height=128',
+};
+const corsProxy = url => 'https://wsrv.nl/?url=' + encodeURIComponent(url);
+const load=(f,fb)=>new Promise((resolve,reject)=>{
+ const i=new Image();
+ i.crossOrigin='anonymous';
+ i.onload=()=>resolve(i);
+ i.onerror=()=>{
+  console.error('Image failed to load:',f,IMAGE_URLS[f]);
+  try { resolve(fb()); } catch (err) { reject(err); }
+ };
+ const url=IMAGE_URLS[f];
+ if(!url){console.error('Missing image URL:',f);try{resolve(fb())}catch(err){reject(err)};return;}
+ i.src=corsProxy(url);
+});
+const td=src=>{try{return mk(64,64,g=>g.drawImage(src,0,0,64,64)).getContext('2d').getImageData(0,0,64,64).data}catch(e){return null}};
+const tex={};let tf,tc,imgM,imgA,imgP,JI=[];
+// ---------- AUDIO ----------
+let vol=.6,muted=false,AC,mg;const snd={};
+['welcome','first','angry'].forEach(k=>{const a=new Audio(({welcome:'https://cdn.discordapp.com/attachments/1576805769981198377/1578176404380459071/TaperBandu-voice-2026-12-03-15-21-HEY-WELCOME-TO-MY-SCHOOL-OH-BOY-TO-COLLECT-GO.mp3?ex=6b133ecf&is=6b11ed4f&hm=6553bd996fd87143781d5fb248e37a06de9a8911999942adc32b5fd1d05346f8&',first:'https://cdn.discordapp.com/attachments/1576805769981198377/1578176404061949984/TaperBandu-voice-2026-12-03-15-22-YOU-GOT-THE-FIRST-MICKEY-GOOD-NOW-DO-NOT-FUCKI.mp3?ex=6b133ecf&is=6b11ed4f&hm=8d63858e891a32f501599b6a5a884590d52edafa45441a8b90731ba6640ebad3&',angry:'https://cdn.discordapp.com/attachments/1576805769981198377/1578176403743178792/TaperBandu-voice-2026-12-03-15-22-VERY-LOUD-ANGRY-YOU-GOT-THE-FUCKING-SECOND-MIC.mp3?ex=6b133ecf&is=6b11ed4f&hm=ab5fb2edb5be55a3f758445fbc4317a530f9d0a503500784c4200e986b1823c5&'})[k]);a.preload='auto';snd[k]=a});
+const bgm=new Audio('https://cdn.discordapp.com/attachments/1576805769981198377/1578183347455139870/PineOil_FOREVER_OST_-_special_pine_school.mp3?ex=6b134547&is=6b11f3c7&hm=ff2fc90554e871ebb5df4300cd7b03dcc8aa783f8912c770332f01cbdab2036b&');bgm.loop=true;bgm.preload='auto';
+const bgm2=new Audio('https://cdn.discordapp.com/attachments/1576805769981198377/1578185560974037184/Unspacktancy_Phase_2.mp3?ex=6b134757&is=6b11f5d7&hm=e6cc9a97430e3c989f882d0b83eab4c3f48f6149f7a73f15afb31227c9b9ebf5&');bgm2.loop=true;bgm2.preload='auto'; // plays once Mickey is angry
+function pauseBgm(){bgm.pause();bgm2.pause()}
+function playBgm(){(M&&M.angry?bgm2:bgm).play().catch(()=>{})}
+function applyVol(){for(const k in snd){snd[k].volume=vol;snd[k].muted=muted}bgm.volume=bgm2.volume=vol*.35;bgm.muted=bgm2.muted=muted;if(mg)mg.gain.value=muted?0:vol*.4;$('mute').textContent='Sound: '+(muted?'OFF':'ON')}
+function play(k){for(const s in snd)snd[s].pause();snd[k].currentTime=0;snd[k].play().catch(()=>{})}
+$('mute').onclick=e=>{muted=!muted;applyVol();e.target.blur()};
+$('vol').oninput=e=>{vol=+e.target.value;applyVol();e.target.blur()};
+const tones=new Set();
+// square tones: no envelope (0 attack / 0 release). Each frame's group of 3 starts instantly and is hard-cut the instant the next group starts: continuous buzz, no tail, no reverb
+let grp=[];
+function tonesFrame(dt){if(!AC||muted||S!=='jump')return;const now=AC.currentTime;grp.forEach(o=>{try{o.stop(now)}catch(e){}});grp=[];
+ for(let i=0;i<3;i++){const o=AC.createOscillator();o.type='square';o.frequency.value=50+Math.random()*1500;o.detune.value=(Math.random()-.5)*1200;o.connect(mg);o.start(now);grp.push(o);tones.add(o);o.onended=()=>{tones.delete(o);try{o.disconnect()}catch(e){}}}}
+function killTones(){grp=[];tones.forEach(o=>{try{o.stop()}catch(e){}try{o.disconnect()}catch(e){}});tones.clear();if(AC&&mg){try{mg.gain.value=0;mg.disconnect()}catch(e){}mg=AC.createGain();mg.connect(AC.destination);applyVol()}} // fresh master gain = everything cut instantly
+// ---------- STATE ----------
+let S='load',P,nb,stam,M,plush,t,keys={},msgT=0,jt=0,PT=[];
+const PL_POS=[[8,6],[15,3],[23,8],[3,21],[17,20],[23,22],[2,12]];
+const nxt=new Int16Array(MW*MH);
+function reset(){P={x:13,y:21.5,a:-Math.PI/2};nb=0;stam=1;t=0;M={x:13,y:3.5,angry:false,bt:0,stun:0};plush=PL_POS.map(([x,y])=>({x:x+.5,y:y+.5,got:false,ph:Math.random()*6}));say('',0)}
+function say(s,sec=3){$('msg').textContent=s;msgT=sec}
+function bfs(px,py){nxt.fill(-1);const q=[py*MW+px];nxt[q[0]]=q[0];for(let i=0;i<q.length;i++){const c=q[i],x=c%MW,y=(c/MW)|0;for(const[d,e]of[[1,0],[-1,0],[0,1],[0,-1]]){const X=x+d,Y=y+e,n=Y*MW+X;if(X<0||Y<0||X>=MW||Y>=MH||nxt[n]>=0||map[n]!==0)continue;nxt[n]=c;q.push(n)}}}
+// ---------- OVERLAY ----------
+function ov(title,text,btn,fn,clear){const o=$('ov');o.style.display='flex';o.style.background=clear?'none':'rgba(0,0,0,.82)';o.style.pointerEvents=clear?'none':'auto';o.innerHTML='<h1>'+title+'</h1><p>'+text+'</p>'+(btn?'<button id="ob">'+btn+'</button>':'');if(btn){$('ob').style.pointerEvents='auto';$('ob').onclick=fn}}
+function hideOv(){$('ov').style.display='none'}
+function lock(){try{const r=$('wrap').requestPointerLock();if(r&&r.catch)r.catch(()=>{})}catch(e){}}
+function startGame(){if(!AC){try{AC=new(window.AudioContext||window.webkitAudioContext)();mg=AC.createGain();mg.connect(AC.destination)}catch(e){}}
+ if(AC&&AC.state==='suspended')AC.resume();killTones();killDialogue();mm.style.display='block';jc.style.display='none';jc.style.transform='none';reset();bgm.currentTime=0;bgm2.currentTime=0;applyVol();hideOv();playBgm();S='play';lock();play('welcome');say('Collect all 7 Mickey plushies! (E) - TAB toggles the map',5)}
+function resume(){hideOv();S='play';lock();playBgm()}
+document.addEventListener('pointerlockchange',()=>{if(!document.pointerLockElement&&S==='play'){S='pause';pauseBgm();ov('PAUSED','Click to resume. WASD move, mouse look, SHIFT run, E collect, M mute, F fullscreen.','RESUME',resume)}});
+document.addEventListener('mousemove',e=>{if(S==='play'&&document.pointerLockElement)P.a+=e.movementX*.0025});
+addEventListener('keydown',e=>{keys[e.code]=true;if(e.code==='KeyE'&&S==='play')collect();if(e.code==='KeyR'&&S==='over')startGame();if(e.code==='Tab'){e.preventDefault();mm.style.display=mm.style.display==='none'?'block':'none'}if(e.code==='KeyM'){muted=!muted;applyVol()}if(e.code==='KeyF'){document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen().catch(()=>{})}if(['Space','ArrowUp','ArrowDown'].includes(e.code))e.preventDefault()});
+addEventListener('keyup',e=>keys[e.code]=false);
+// ---------- GAMEPLAY ----------
+function collect(){let best=null,bd=1.7;for(const p of plush){if(p.got)continue;const d=Math.hypot(p.x-P.x,p.y-P.y);if(d<bd){bd=d;best=p}}
+ if(!best)return;best.got=true;nb++;
+ if(nb===1){play('first');say('Mickey Plushy 1/7!',3)}
+ else if(nb===2){M.angry=true;play('angry');pauseBgm();bgm2.currentTime=0;playBgm();say('Mickey Plushy 2/7... Mickey is ANGRY! RUN!',4)}
+ else if(nb===7)say('All 7 collected! Find the EXIT (south end of the main hall)!',6);
+ else say('Mickey Plushy '+nb+'/7',2.5)}
+const mm=$('mm'),mc=mm.getContext('2d');
+function mini(){mc.clearRect(0,0,130,130);const k=5;for(let y=0;y<MH;y++)for(let x=0;x<MW;x++){const v=map[y*MW+x];mc.fillStyle=v===0?'#556':v===9?'#2c2':'#111';mc.fillRect(x*k,y*k,k,k)}
+ mc.fillStyle='#ff0';for(const p of plush)if(!p.got)mc.fillRect(p.x*k-2,p.y*k-2,4,4);
+ if(Math.hypot(M.x-P.x,M.y-P.y)<9){mc.fillStyle=M.angry?'#f22':'#fff';mc.fillRect(M.x*k-3,M.y*k-3,6,6)}
+ mc.fillStyle='#0ff';mc.beginPath();mc.arc(P.x*k,P.y*k,3,0,7);mc.fill();mc.strokeStyle='#0ff';mc.beginPath();mc.moveTo(P.x*k,P.y*k);mc.lineTo(P.x*k+Math.cos(P.a)*9,P.y*k+Math.sin(P.a)*9);mc.stroke()}
+function update(dt){
+ t+=dt;if(msgT>0){msgT-=dt;if(msgT<=0)$('msg').textContent=''}
+ const dx=Math.cos(P.a),dy=Math.sin(P.a);let mx=0,my=0;
+ if(keys.KeyW||keys.ArrowUp){mx+=dx;my+=dy}if(keys.KeyS||keys.ArrowDown){mx-=dx;my-=dy}
+ if(keys.KeyD){mx-=dy;my+=dx}if(keys.KeyA){mx+=dy;my-=dx}
+ if(keys.ArrowLeft)P.a-=2.2*dt;if(keys.ArrowRight)P.a+=2.2*dt;
+ const l=Math.hypot(mx,my);let sp=3;
+ if(l>0){const run=(keys.ShiftLeft||keys.ShiftRight)&&stam>.05;if(run){sp=4.4;stam=Math.max(0,stam-.35*dt)}else stam=Math.min(1,stam+.2*dt);
+  const nx=P.x+mx/l*sp*dt,ny=P.y+my/l*sp*dt;if(canMove(nx,P.y))P.x=nx;if(canMove(P.x,ny))P.y=ny}else stam=Math.min(1,stam+.3*dt);
+ // Mickey AI
+ if(t>6){M.bt-=dt;M.stun-=dt;if(M.bt<=0){M.bt=.25;bfs(P.x|0,P.y|0)}
+  const c=(M.y|0)*MW+(M.x|0);let tx=P.x,ty=P.y;const n=nxt[c];
+  if(n>=0&&n!==c){tx=(n%MW)+.5;ty=((n/MW)|0)+.5}
+  const d=Math.hypot(tx-M.x,ty-M.y),spd=M.angry?2.4+.15*(nb-2):1.4+.05*nb;
+  if(d>.01&&M.stun<=0){const s=Math.min(d,spd*dt);M.x+=(tx-M.x)/d*s;M.y+=(ty-M.y)/d*s}
+  if(Math.hypot(P.x-M.x,P.y-M.y)<.8){if(M.angry){startJump();return}if(M.stun<=0){M.stun=3;say('Mickey: Hiya pal! Keep collecting!',2.5)}}}
+ // prompts / exit
+ let near=false;for(const p of plush)if(!p.got&&Math.hypot(p.x-P.x,p.y-P.y)<1.7)near=true;
+ if(near&&msgT<=0)$('msg').textContent='Press E to collect';else if(!near&&msgT<=0)$('msg').textContent='';
+ if(P.y>23.1){if(nb===7)return win();if(msgT<=0)say('Collect all 7 Mickey Plushies first! ('+nb+'/7)',2)}
+ $('nb').textContent='Mickey Plushies: '+nb+'/7';$('bar').firstChild.style.width=(stam*100)+'%';mini();$('vig').style.opacity=M.angry?Math.max(0,1-Math.hypot(M.x-P.x,M.y-P.y)/7):0}
+function releaseLock(){if(document.pointerLockElement)document.exitPointerLock()}
+function gameOver(){S='over';pauseBgm();releaseLock();jc.style.display='none';jc.style.transform='none';$('msg').textContent='';ov('GAME OVER','Angry Mickey got you! Try again?','RETRY',startGame)}
+function win(){S='win';pauseBgm();releaseLock();$('msg').textContent='';ov('YOU ESCAPED!','You collected all 7 Mickey plushies and left the schoolhouse!','PLAY AGAIN',startGame)}
+// ---------- JUMPSCARE (loops until restart) ----------
+const dl=new Set();let dlT=0;
+function startJump(){S='jump';$('vig').style.opacity=0;mm.style.display='none';releaseLock();pauseBgm();$('msg').textContent='';jt=0;dlT=0;jc.style.display='block';
+ PT=[];for(let i=0;i<80;i++)PT.push(newP(true))}
+function newP(init){const a=Math.random()*6.28,s=(480+Math.random()*2720)*K;return{x:init?Math.random()*W:W/2,y:init?Math.random()*H:H/2,vx:Math.cos(a)*s,vy:Math.sin(a)*s,s:.4+Math.random()*2.6,im:JI[(Math.random()*JI.length)|0]}}
+function killDialogue(){dl.forEach(a=>{a.onended=null;a.pause()});dl.clear()}
+// Mickey's dialogue, randomly sped up / slowed down (pitch follows speed), only during the jumpscare
+function dialogueTick(dt){dlT-=dt;if(dlT>0||dl.size>=12||muted)return;dlT=.02+Math.random()*.1;
+ const k=['welcome','first','angry'][Math.random()*3|0],a=new Audio(snd[k].src);
+ a.preservesPitch=a.mozPreservesPitch=a.webkitPreservesPitch=false;a.playbackRate=[.25,.35,.5,.7,1.4,2,3,4][Math.random()*8|0];a.volume=vol;
+ dl.add(a);a.onended=()=>dl.delete(a);
+ a.addEventListener('loadedmetadata',()=>{if(a.duration)a.currentTime=Math.random()*a.duration*.7},{once:true});
+ a.play().catch(()=>dl.delete(a))}
+function rb(h){const k=n=>(n+h/30)%12;return[0,8,4].map(n=>(.5-.5*Math.max(-1,Math.min(k(n)-3,9-k(n),1)))*255)}
+function jumpFrame(dt){jt+=dt;if(jt>3){startBoom();return}
+ const g=jx;g.globalCompositeOperation='source-over';g.filter='none';
+ while(PT.length<80+jt*90)PT.push(newP(false)); // the swarm keeps growing
+ const z=(6+Math.random()*34)*K; // zoom feedback tunnel
+ g.globalAlpha=.6;g.drawImage(jc,-z,-z*H/W,W+2*z,H+2*z*H/W);g.globalAlpha=.3;g.drawImage(cv,0,0,W,H);g.globalAlpha=1;
+ if(Math.random()<.3){g.fillStyle=`hsla(${Math.random()*360|0},100%,50%,.35)`;g.fillRect(0,0,W,H)}
+ for(const p of PT){p.x+=p.vx*dt;p.y+=p.vy*dt;if(p.x<-480*K||p.x>W+480*K||p.y<-480*K||p.y>H+480*K)Object.assign(p,newP(false));
+  g.save();g.filter=`hue-rotate(${Math.random()*360|0}deg) contrast(${4+Math.random()*6}) saturate(${6+Math.random()*10})`;
+  g.translate(p.x,p.y);const b=p.s*240*K,w=b*(.15+Math.random()*3.2),h=b*p.im.height/p.im.width*(.15+Math.random()*3.2);g.drawImage(p.im,-w/2,-h/2,w,h);g.restore()} // squash/stretch only
+ for(let i=0;i<8;i++){g.save();g.filter=`hue-rotate(${Math.random()*360|0}deg) contrast(8) saturate(14)`;const bs=(200+Math.random()*900)*K,bw=bs*(.4+Math.random()*1.8),bh=bs*imgA.height/imgA.width*(.4+Math.random()*1.8);g.drawImage(imgA,Math.random()*W-bw/2,Math.random()*H-bh/2,bw,bh);g.restore()}
+ g.filter='none';
+ const d=g.getImageData(0,0,W,H),q=d.data,lut=new Uint8Array(768),ph=jt*2400+Math.random()*180,sl=360+Math.random()*1080;
+ for(let i=0;i<256;i++){const c=rb((i/255*sl+ph)%360);lut[i*3]=c[0];lut[i*3+1]=c[1];lut[i*3+2]=c[2]}
+ for(let i=0;i<q.length;i+=4){const l=(q[i]*77+q[i+1]*150+q[i+2]*29)>>8;q[i]=lut[l*3];q[i+1]=lut[l*3+1];q[i+2]=lut[l*3+2]}
+ g.putImageData(d,0,0);
+ const sh=60+jt*40;jc.style.transform=`translate(${(Math.random()-.5)*sh}px,${(Math.random()-.5)*sh}px) scale(${1.05+Math.random()*.3})`;
+ tonesFrame(dt);dialogueTick(dt)}
+// ---------- EXPLOSION (after 3s of jumpscare) ----------
+let bt=0,snap,DB=[];
+function startBoom(){S='boom';bt=0;killTones();killDialogue(); // all generated audio stops the moment the jumpscare ends
+ snap=document.createElement('canvas');snap.width=W;snap.height=H;snap.getContext('2d').drawImage(jc,0,0);jc.style.filter='none';
+ DB=[];for(let i=0;i<220;i++){const a=Math.random()*6.28,v=(150+Math.random()*1500)*K;DB.push({x:W/2,y:H/2,vx:Math.cos(a)*v,vy:Math.sin(a)*v,z:(2+Math.random()*9)*K,h:Math.random()*55,im:i<26?JI[i%JI.length]:null})}}
+function boomFrame(dt){bt+=dt;const g=jx,u=bt/1.8;g.filter='none';g.globalCompositeOperation='source-over';g.globalAlpha=1;
+ g.fillStyle='#000';g.fillRect(0,0,W,H);
+ g.globalAlpha=Math.max(0,1-u*2.2);g.drawImage(snap,-bt*60,-bt*38,W+bt*120,H+bt*76);g.globalAlpha=1;
+ for(let k=0;k<3;k++){const r=(bt-k*.12)*W*1.3;if(r>0){g.strokeStyle=`rgba(255,${210-k*70},60,${Math.max(0,1-u)})`;g.lineWidth=(34-k*10)*K*2;g.beginPath();g.arc(W/2,H/2,r,0,7);g.stroke()}}
+ const fr=Math.max(1,Math.sin(Math.min(1,bt/.5)*Math.PI/2)*W*.42*(1-u*.35)),gr=g.createRadialGradient(W/2,H/2,0,W/2,H/2,fr);
+ gr.addColorStop(0,'rgba(255,255,255,'+Math.max(0,1-u*1.3)+')');gr.addColorStop(.3,'rgba(255,230,80,'+Math.max(0,1-u)+')');gr.addColorStop(.65,'rgba(255,100,0,'+Math.max(0,.9-u)+')');gr.addColorStop(1,'rgba(120,0,0,0)');
+ g.fillStyle=gr;g.fillRect(0,0,W,H);
+ for(const p of DB){p.x+=p.vx*dt;p.y+=p.vy*dt;p.vy+=700*K*dt;
+  if(p.im){const w=p.z*14,h=w*p.im.height/p.im.width*(1+Math.sin(bt*20+p.h)*.4);g.globalAlpha=Math.max(0,1-u);g.drawImage(p.im,p.x-w/2,p.y-h/2,w,h);g.globalAlpha=1}
+  else{g.fillStyle=`hsl(${p.h},100%,${Math.max(5,55-u*50)}%)`;g.fillRect(p.x,p.y,p.z,p.z)}}
+ if(bt<.35){g.fillStyle=`rgba(255,255,255,${1-bt/.35})`;g.fillRect(0,0,W,H)}
+ if(u>.6){g.fillStyle=`rgba(0,0,0,${Math.min(1,(u-.6)/.4)})`;g.fillRect(0,0,W,H)}
+ const sh=Math.max(0,1-u)*110;jc.style.transform=`translate(${(Math.random()-.5)*sh}px,${(Math.random()-.5)*sh}px)`;
+ if(bt>1.8)gameOver()}
+// ---------- RENDER ----------
+function render(){
+ const dx=Math.cos(P.a),dy=Math.sin(P.a),px=-dy*PL,py=dx*PL;
+ for(let y=H/2;y<H;y++){const rd=.5*H/(y-H/2+.5),sh=(Math.max(.2,1-rd/12)*256)|0;
+  let fx=P.x+rd*(dx-px),fy=P.y+rd*(dy-py);const sx=rd*2*px/W,sy=rd*2*py/W,o=y*W,o2=(H-1-y)*W;
+  for(let x=0;x<W;x++){const ti=(((fy*64)&63)*64+((fx*64)&63))*4;fx+=sx;fy+=sy;
+   buf32[o+x]=0xff000000|((tf[ti+2]*sh>>8)<<16)|((tf[ti+1]*sh>>8)<<8)|(tf[ti]*sh>>8);
+   buf32[o2+x]=0xff000000|((tc[ti+2]*sh>>8)<<16)|((tc[ti+1]*sh>>8)<<8)|(tc[ti]*sh>>8)}}
+ for(let x=0;x<W;x++){const cx=2*x/W-1,rx=dx+px*cx,ry=dy+py*cx;let mx=P.x|0,my=P.y|0;
+  const ddx=Math.abs(1/rx),ddy=Math.abs(1/ry);let sx,sy,sdx,sdy,side=0,hit=0;
+  if(rx<0){sx=-1;sdx=(P.x-mx)*ddx}else{sx=1;sdx=(mx+1-P.x)*ddx}
+  if(ry<0){sy=-1;sdy=(P.y-my)*ddy}else{sy=1;sdy=(my+1-P.y)*ddy}
+  while(!hit){if(sdx<sdy){sdx+=ddx;mx+=sx;side=0}else{sdy+=ddy;my+=sy;side=1}hit=map[my*MW+mx]}
+  const pd=Math.max(.05,side?sdy-ddy:sdx-ddx);zb[x]=pd;
+  let wx=side?P.x+pd*rx:P.y+pd*ry;wx-=Math.floor(wx);let tx=(wx*64)|0;
+  if((side===0&&rx>0)||(side===1&&ry<0))tx=63-tx;
+  const lh=H/pd,ds=Math.max(0,(H/2-lh/2)|0),de=Math.min(H-1,(H/2+lh/2)|0),T=tex[hit],f=(Math.max(.2,1-pd/12)*(side?.72:1)*256)|0;
+  for(let y=ds;y<=de;y++){const ty=Math.min(63,((y-H/2+lh/2)*64/lh)|0),ti=(ty*64+tx)*4;
+   buf32[y*W+x]=0xff000000|((T[ti+2]*f>>8)<<16)|((T[ti+1]*f>>8)<<8)|(T[ti]*f>>8)}}
+ ctx.putImageData(frame,0,0);
+ const sp=plush.filter(p=>!p.got).map(p=>({x:p.x,y:p.y,im:imgP,sc:.32,lift:.22+Math.sin(t*2+p.ph)*.02}));
+ sp.push({x:M.x,y:M.y,im:M.angry?imgA:imgM,sc:.85,lift:0});
+ for(const s of sp){const ex=s.x-P.x,ey=s.y-P.y;s.ty=ex*dx+ey*dy;s.tx=ex*-dy+ey*dx}
+ sp.sort((a,b)=>b.ty-a.ty);ctx.imageSmoothingEnabled=false;
+ for(const s of sp){if(s.ty<.15)continue;const sx=W/2*(1+s.tx/PL/s.ty),u=H/s.ty,sh=u*s.sc,iw=s.im.width,ih=s.im.height,w=sh*iw/ih,bottom=H/2+u*(.5-s.lift),top=bottom-sh,left=sx-w/2;
+  for(let x=Math.max(0,left|0);x<=Math.min(W-1,left+w);x++){if(s.ty>=zb[x])continue;ctx.drawImage(s.im,Math.min(iw-1,Math.max(0,((x-left)/w*iw)|0)),0,1,ih,x,top,1,sh)}}}
+// ---------- MAIN LOOP ----------
+let last=performance.now();
+function loop(n){const dt=Math.min(.05,(n-last)/1000);last=n;
+ if(S==='play')update(dt);if(S==='jump')jumpFrame(dt);if(S==='boom')boomFrame(dt);
+ if(S!=='load'&&S!=='jump'&&S!=='boom'&&P)render();requestAnimationFrame(loop)}
+// ---------- INIT ----------
+Promise.all([load('wall.webp',()=>mk(64,64,fbWall)),load('floor.webp',()=>mk(64,64,fbFloor)),load('ceiling.webp',()=>mk(64,64,fbCeil)),
+ load('mickey.webp',()=>mickey(128,160,'#fcc','#111')),load('angry.png',()=>mickey(128,160,'#f44','#400')),load('plush.png',()=>mickey(64,64,'#fdb','#222')),
+ ...[1,2,3,4,5,6,7].map(i=>load('jump'+i+'.webp',()=>mickey(96,128,'hsl('+i*50+',90%,70%)','#111')))]).then(r=>{
+ tex[1]=td(r[0])||td(mk(64,64,fbWall));tf=td(r[1])||td(mk(64,64,fbFloor));tc=td(r[2])||td(mk(64,64,fbCeil));
+ tex[2]=td(mk(64,64,g=>{g.fillStyle='#6b4423';g.fillRect(0,0,64,64);g.fillStyle='#8a5a2e';for(let y=0;y<64;y+=8)g.fillRect(0,y,64,4);g.fillStyle='#3a220f';g.fillRect(0,0,64,3);g.fillRect(0,0,3,64)}));
+ tex[9]=td(mk(64,64,g=>{g.fillStyle='#1a7a2a';g.fillRect(0,0,64,64);g.fillStyle='#fff';g.fillRect(4,4,56,56);g.fillStyle='#1a7a2a';g.fillRect(8,8,48,48);g.fillStyle='#fff';g.font='bold 20px monospace';g.fillText('EXIT',10,38)}));
+ imgM=r[3];imgA=r[4];imgP=r[5];JI=r.slice(6);reset();S='menu';
+ ov("MICKEY'S SCHOOLHOUSE","Collect all 7 Mickey plushies, then find the EXIT. Tutor Mickey roams the halls... and he gets ANGRY after notebook 2.<br><br>WASD move &middot; Mouse look &middot; SHIFT run &middot; E collect &middot; TAB map &middot; M mute &middot; ESC release mouse &middot; F fullscreen",'START',startGame);
+ requestAnimationFrame(loop)});
+</script></body></html>
